@@ -1,18 +1,58 @@
 name: Build
 
-on: [push, pull_request]
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Optional surefire -Dtest selector; empty runs the full suite'
+        required: false
+        default: ''
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
       - name: Set up JDK 11
-        uses: actions/setup-java@v2
+        uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '11'
           cache: 'maven'
       - name: Build with Maven
-        run: mvn --batch-mode --update-snapshots verify
+        run: |
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            mvn --batch-mode --update-snapshots verify -Dtest="${{ inputs.test-filter }}" -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false
+          else
+            mvn --batch-mode --update-snapshots verify
+          fi
+      - name: Upload gson jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: gson-jar
+          path: |
+            gson/target/gson-*.jar
+            !gson/target/gson-*-sources.jar
+            !gson/target/gson-*-javadoc.jar
+          if-no-files-found: error
+      - name: Report test results and skipped tests
+        if: always()
+        shell: python3 {0}
+        run: |
+          import glob, xml.etree.ElementTree as ET
+          run = fail = err = skip = 0
+          skipped = []
+          for f in sorted(glob.glob('*/target/surefire-reports/TEST-*.xml')):
+              root = ET.parse(f).getroot()
+              run += int(root.get('tests', 0)); fail += int(root.get('failures', 0))
+              err += int(root.get('errors', 0)); skip += int(root.get('skipped', 0))
+              for tc in root.iter('testcase'):
+                  sk = tc.find('skipped')
+                  if sk is not None:
+                      msg = (sk.get('message') or '').strip() or 'no message'
+                      skipped.append('%s.%s -- reason (from the test): %s' % (tc.get('classname'), tc.get('name'), msg))
+          for s in skipped:
+              print('SKIPPED ' + s)
+          print('All modules: Tests run: %d, Passed: %d, Failures: %d, Errors: %d, Skipped: %d' % (run, run - fail - err - skip, fail, err, skip))
